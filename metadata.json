@@ -1,0 +1,6 @@
+{
+  "name": "ClaimPilot AI",
+  "description": "Intelligent healthcare insurance claims management platform with automated document extraction, policy coverage validation, billing audit, and pre-flight readiness checks.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
