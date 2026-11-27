@@ -3,6 +3,8 @@ import type {
   Claim,
   ClinicalGuidelineLOS,
   CoverageFinding,
+  CrossDocFieldComparison,
+  CrossDocObservation,
   DocumentCategory,
   MedicalNecessityCheck,
   Policy,
@@ -55,8 +57,9 @@ export function evaluatePolicyRulesDeterministically(
       policyLimitOrCondition: 'Valid insurance policy schedule required',
       difference: 'Policy document unavailable',
       status: 'Unable to verify',
-      exactPolicyClause: 'No policy document linked to claim.',
+      exactPolicyClause: 'Unable to verify — no policy document linked to claim.',
       sourceDocument: 'Not supplied',
+      sourceSection: null,
       sourcePage: null,
       explanation:
         'Coverage cannot be verified because a structured insurance policy document has not been linked or extracted.',
@@ -64,13 +67,15 @@ export function evaluatePolicyRulesDeterministically(
     return findings;
   }
 
+  const isUploadedPolicy = policy.dataOrigin !== 'pre-seeded-demo';
+
   // 1. Policy validity
   const validityClause = findClause(policy, 'validity');
   const admDate = claim.admissionDate ? new Date(claim.admissionDate) : null;
   const startDate = new Date(policy.startDate);
   const endDate = new Date(policy.endDate);
   let validityStatus: CoverageFinding['status'] = 'Unable to verify';
-  let validityDiff = 'Admission date missing';
+  let validityDiff = 'Admission date or policy dates missing';
   if (admDate && !Number.isNaN(admDate.getTime()) && !Number.isNaN(startDate.getTime()) && !Number.isNaN(endDate.getTime())) {
     if (policy.status === 'Active' && admDate >= startDate && admDate <= endDate) {
       validityStatus = 'Covered';
@@ -89,35 +94,53 @@ export function evaluatePolicyRulesDeterministically(
     status: validityStatus,
     exactPolicyClause:
       validityClause?.text ??
-      `Policy ${policy.policyNumber} is valid from ${policy.startDate} through ${policy.endDate} subject to premium realization.`,
+      (isUploadedPolicy
+        ? 'Unable to verify — policy validity clause not extracted from uploaded PDF.'
+        : `Policy ${policy.policyNumber} is valid from ${policy.startDate} through ${policy.endDate} subject to premium realization.`),
     sourceDocument: validityClause?.documentName ?? policy.documentName,
-    sourcePage: validityClause?.pageNumber ?? 1,
+    sourceSection: validityClause?.section ?? null,
+    sourcePage: validityClause?.pageNumber ?? null,
     explanation:
-      validityStatus === 'Covered'
+      validityClause?.plainLanguageExplanation ??
+      (validityStatus === 'Covered'
         ? 'The patient admission date falls squarely inside the active policy coverage dates.'
-        : 'Policy coverage dates or active status could not be confirmed for the admission date.',
+        : 'Policy coverage dates or active status could not be confirmed for the admission date.'),
   });
 
   // 2. Waiting period
   const waitingClause = findClause(policy, 'waiting_period');
+  const hasWaitingEvidence = Boolean(waitingClause) || !isUploadedPolicy;
   const waitingMet = policy.policyTenureMonths >= policy.waitingPeriodMonths;
   findings.push({
     id: `cov-${claim.id}-waiting`,
     ruleEvaluated: 'Initial & Specific Illness Waiting Period',
     actualValue: `${policy.policyTenureMonths} months continuous tenure`,
     policyLimitOrCondition: `Minimum ${policy.waitingPeriodMonths} months`,
-    difference: waitingMet
-      ? `+${policy.policyTenureMonths - policy.waitingPeriodMonths} months beyond minimum`
-      : `Short by ${policy.waitingPeriodMonths - policy.policyTenureMonths} months`,
-    status: waitingMet ? 'Covered' : 'Requires human review',
+    difference: !hasWaitingEvidence
+      ? 'Waiting period clause not found in uploaded policy'
+      : waitingMet
+        ? `+${policy.policyTenureMonths - policy.waitingPeriodMonths} months beyond minimum`
+        : `Short by ${policy.waitingPeriodMonths - policy.policyTenureMonths} months`,
+    status: !hasWaitingEvidence
+      ? 'Unable to verify'
+      : waitingMet
+        ? 'Covered'
+        : 'Requires human review',
     exactPolicyClause:
       waitingClause?.text ??
-      `Standard initial waiting period of ${policy.waitingPeriodMonths} months applies from policy inception.`,
+      (isUploadedPolicy
+        ? 'Unable to verify — waiting period clause not found in supplied policy document.'
+        : `Standard initial waiting period of ${policy.waitingPeriodMonths} months applies from policy inception.`),
     sourceDocument: waitingClause?.documentName ?? policy.documentName,
-    sourcePage: waitingClause?.pageNumber ?? 2,
-    explanation: waitingMet
-      ? 'Policy tenure satisfies the standard waiting period threshold.'
-      : 'Policy tenure is below the listed waiting period and requires human underwriter verification.',
+    sourceSection: waitingClause?.section ?? null,
+    sourcePage: waitingClause?.pageNumber ?? null,
+    explanation:
+      waitingClause?.plainLanguageExplanation ??
+      (!hasWaitingEvidence
+        ? 'Unable to verify initial waiting period because no waiting-period clause was found in the uploaded policy.'
+        : waitingMet
+          ? 'In simple terms: your policy has been active long enough to pass the initial waiting period.'
+          : 'Policy tenure is below the listed waiting period and requires human underwriter verification.'),
   });
 
   // 3. Pre-existing disease condition
@@ -127,6 +150,14 @@ export function evaluatePolicyRulesDeterministically(
     claim.diagnosis.toLowerCase().includes('osteoarthritis') ||
     claim.diagnosis.toLowerCase().includes('chronic');
   const pedCovered = !isPedPotentiallyApplicable || policy.policyTenureMonths >= policy.preExistingWaitingMonths;
+  const pedStatus: CoverageFinding['status'] =
+    isPedPotentiallyApplicable && isUploadedPolicy && !pedClause
+      ? 'Unable to verify'
+      : !isPedPotentiallyApplicable
+        ? 'Covered'
+        : pedCovered
+          ? 'Conditionally covered'
+          : 'Requires human review';
   findings.push({
     id: `cov-${claim.id}-ped`,
     ruleEvaluated: 'Pre-Existing Condition Window',
@@ -134,48 +165,108 @@ export function evaluatePolicyRulesDeterministically(
       ? `Chronic/degenerative indicator (${claim.diagnosis}); ${policy.policyTenureMonths}m tenure`
       : `Acute presentation (${claim.diagnosis})`,
     policyLimitOrCondition: `${policy.preExistingWaitingMonths} months waiting period for declared PED`,
-    difference: pedCovered
-      ? 'Satisfied or acute condition'
-      : `Tenure ${policy.policyTenureMonths}m < ${policy.preExistingWaitingMonths}m PED requirement`,
-    status: !isPedPotentiallyApplicable
-      ? 'Covered'
-      : pedCovered
-        ? 'Conditionally covered'
-        : 'Requires human review',
+    difference:
+      pedStatus === 'Unable to verify'
+        ? 'PED clause unavailable in supplied policy'
+        : pedCovered
+          ? 'Satisfied or acute condition'
+          : `Tenure ${policy.policyTenureMonths}m < ${policy.preExistingWaitingMonths}m PED requirement`,
+    status: pedStatus,
     exactPolicyClause:
       pedClause?.text ??
-      `Pre-existing ailments and degenerative joint conditions carry a ${policy.preExistingWaitingMonths}-month waiting period unless continuous prior coverage is documented.`,
+      (isUploadedPolicy
+        ? 'Unable to verify — pre-existing disease clause not found in supplied policy document.'
+        : `Pre-existing ailments and degenerative joint conditions carry a ${policy.preExistingWaitingMonths}-month waiting period unless continuous prior coverage is documented.`),
     sourceDocument: pedClause?.documentName ?? policy.documentName,
-    sourcePage: pedClause?.pageNumber ?? 3,
-    explanation: !isPedPotentiallyApplicable
-      ? 'Diagnosis indicates an acute surgical event with no pre-existing condition trigger.'
-      : 'Joint replacement / chronic diagnosis requires verification of symptom onset history and prior policy continuity.',
+    sourceSection: pedClause?.section ?? null,
+    sourcePage: pedClause?.pageNumber ?? null,
+    explanation:
+      pedClause?.plainLanguageExplanation ??
+      (pedStatus === 'Unable to verify'
+        ? 'Unable to verify pre-existing disease waiting terms from the uploaded policy.'
+        : !isPedPotentiallyApplicable
+          ? 'In simple terms: this is a sudden acute condition, so long pre-existing disease waiting rules do not block coverage.'
+          : 'In simple terms: degenerative joint conditions require checking a 24-month waiting period and prior diagnostic reports.'),
   });
 
-  // 4. Procedure coverage & Exclusions
+  // 4. Procedure coverage
   const procClause = findClause(policy, 'procedure');
   const exclClause = findClause(policy, 'exclusion');
   const lowerProc = (claim.procedure || '').toLowerCase();
   const matchedExclusion = policy.exclusions.find((ex) => lowerProc.includes(ex.toLowerCase()));
-  findings.push({
-    id: `cov-${claim.id}-procedure`,
-    ruleEvaluated: 'Procedure Eligibility & Exclusions Check',
-    actualValue: claim.procedure || 'Not specified',
-    policyLimitOrCondition: 'In-patient medically necessary surgery; not in policy exclusion list',
-    difference: matchedExclusion ? `Matches exclusion: ${matchedExclusion}` : 'No policy exclusion matched',
-    status: !claim.procedure
+  const procStatus: CoverageFinding['status'] = !claim.procedure
+    ? 'Unable to verify'
+    : isUploadedPolicy && !procClause
       ? 'Unable to verify'
       : matchedExclusion
         ? 'Not covered under supplied evidence'
-        : 'Covered',
+        : 'Covered';
+  findings.push({
+    id: `cov-${claim.id}-procedure`,
+    ruleEvaluated: 'Procedure Eligibility Check',
+    actualValue: claim.procedure || 'Not specified',
+    policyLimitOrCondition: 'Medically necessary in-patient surgical hospitalization up to Sum Insured',
+    difference: matchedExclusion
+      ? `Matches exclusion: ${matchedExclusion}`
+      : procStatus === 'Unable to verify'
+        ? 'Surgical coverage clause unavailable'
+        : 'Eligible in-patient procedure',
+    status: procStatus,
     exactPolicyClause:
-      (matchedExclusion ? exclClause?.text : procClause?.text) ??
-      'In-patient surgical hospitalization expenses for medically necessary procedures are covered up to Sum Insured.',
+      procClause?.text ??
+      (isUploadedPolicy
+        ? 'Unable to verify — surgical procedure coverage clause not extracted from uploaded policy.'
+        : 'In-patient surgical hospitalization expenses for medically necessary procedures are covered up to Sum Insured.'),
     sourceDocument: procClause?.documentName ?? policy.documentName,
-    sourcePage: procClause?.pageNumber ?? 2,
-    explanation: matchedExclusion
-      ? `The billed procedure matches an illustrative exclusion item (${matchedExclusion}).`
-      : 'The recorded surgical procedure is eligible as an in-patient hospitalization treatment and does not match listed exclusions.',
+    sourceSection: procClause?.section ?? null,
+    sourcePage: procClause?.pageNumber ?? null,
+    explanation:
+      procClause?.plainLanguageExplanation ??
+      (procStatus === 'Unable to verify'
+        ? 'Unable to verify surgical procedure eligibility because no matching policy clause was extracted.'
+        : matchedExclusion
+          ? `The billed procedure matches a listed exclusion (${matchedExclusion}). Human reviewer confirmation required.`
+          : 'In simple terms: the billed hospital surgery is an eligible in-patient treatment under this plan.'),
+  });
+
+  // 4b. Policy Exclusions check (explicit plain-language explanation)
+  const hasExclusionEvidence = policy.exclusions.length > 0 || Boolean(exclClause);
+  const exclStatus: CoverageFinding['status'] = !claim.procedure
+    ? 'Unable to verify'
+    : !hasExclusionEvidence
+      ? 'Unable to verify'
+      : matchedExclusion
+        ? 'Not covered under supplied evidence'
+        : 'Covered';
+  findings.push({
+    id: `cov-${claim.id}-exclusions`,
+    ruleEvaluated: 'Policy Exclusions Screening',
+    actualValue: claim.procedure || 'Not specified',
+    policyLimitOrCondition:
+      policy.exclusions.length > 0
+        ? `Excluded items: ${policy.exclusions.join(', ')}`
+        : 'Policy exclusion list required',
+    difference: !hasExclusionEvidence
+      ? 'Exclusion schedule unavailable'
+      : matchedExclusion
+        ? `Triggered exclusion: ${matchedExclusion}`
+        : `Cleared against ${policy.exclusions.length} listed exclusion(s)`,
+    status: exclStatus,
+    exactPolicyClause:
+      exclClause?.text ??
+      (policy.exclusions.length > 0
+        ? `Listed policy exclusions (${policy.exclusions.join('; ')}) are not payable under standard hospitalization benefits.`
+        : 'Unable to verify — no exclusion schedule extracted from supplied policy.'),
+    sourceDocument: exclClause?.documentName ?? policy.documentName,
+    sourceSection: exclClause?.section ?? (policy.exclusions.length > 0 && !isUploadedPolicy ? 'General Exclusions Schedule' : null),
+    sourcePage: exclClause?.pageNumber ?? null,
+    explanation:
+      exclClause?.plainLanguageExplanation ??
+      (!hasExclusionEvidence
+        ? 'Unable to verify exclusions because no exclusion list was found in the supplied policy.'
+        : matchedExclusion
+          ? `In simple terms: this procedure falls under the exclusion "${matchedExclusion}", so it requires formal human reviewer review.`
+          : `In simple terms: this treatment is not on the policy exclusion list (${policy.exclusions.join(', ')}).`),
   });
 
   // 5. Room rent sub-limit
@@ -187,35 +278,46 @@ export function evaluatePolicyRulesDeterministically(
     findings.push({
       id: `cov-${claim.id}-room-rent`,
       ruleEvaluated: 'Room Rent Daily Sub-Limit',
-      actualValue: `${formatINR(billedRate)} / day (${claim.financials.roomDays} days)`,
+      actualValue: `${formatINR(billedRate)} / day (${claim.financials.roomDays} days = ${formatINR(billedRate * claim.financials.roomDays)})`,
       policyLimitOrCondition: `${formatINR(policy.roomRentLimitPerDay)} / day maximum`,
       difference: withinRoomLimit
         ? `${formatINR(policy.roomRentLimitPerDay - billedRate)} / day under limit`
-        : `+${formatINR(excessPerDay)} / day excess (${formatINR(excessPerDay * claim.financials.roomDays)} total)`,
+        : `+${formatINR(excessPerDay)} / day excess (${formatINR(excessPerDay * claim.financials.roomDays)} total excess)`,
       status: withinRoomLimit ? 'Covered' : 'Conditionally covered',
       exactPolicyClause:
         roomClause?.text ??
-        `Illustrative room rent sub-limit: Room & boarding charges are capped at ${formatINR(policy.roomRentLimitPerDay)} per day.`,
+        (isUploadedPolicy
+          ? `Room rent sub-limit recorded as ${formatINR(policy.roomRentLimitPerDay)}/day; exact clause text not extracted.`
+          : `Illustrative room rent sub-limit: Room & boarding charges are capped at ${formatINR(policy.roomRentLimitPerDay)} per day.`),
       sourceDocument: roomClause?.documentName ?? policy.documentName,
-      sourcePage: roomClause?.pageNumber ?? 4,
+      sourceSection: roomClause?.section ?? null,
+      sourcePage: roomClause?.pageNumber ?? null,
       explanation: withinRoomLimit
-        ? 'Billed daily room rate is within the policy room rent cap.'
-        : 'Billed room rent exceeds the illustrative daily sub-limit; excess room charges are deducted in the settlement estimate and flagged for review.',
+        ? 'In simple terms: your daily hospital room charge is within the policy daily room limit.'
+        : `In simple terms: the hospital billed ${formatINR(billedRate)}/day, which is ${formatINR(excessPerDay)}/day higher than your ${formatINR(policy.roomRentLimitPerDay)}/day cap. The ${formatINR(excessPerDay * claim.financials.roomDays)} difference is deducted from insurer payout.`,
     });
   } else {
+    const roomVerified = Boolean(roomClause) || !isUploadedPolicy;
     findings.push({
       id: `cov-${claim.id}-room-rent`,
       ruleEvaluated: 'Room Rent Daily Sub-Limit',
       actualValue: `${formatINR(billedRate)} / day`,
-      policyLimitOrCondition: 'Single Private A/C Room (no fixed rupee cap)',
-      difference: 'Within standard room category',
-      status: 'Covered',
+      policyLimitOrCondition: roomVerified
+        ? 'Single Private A/C Room (no fixed rupee cap)'
+        : 'Room rent limit not specified in uploaded policy',
+      difference: roomVerified ? 'Within standard room category' : 'Unable to verify room cap',
+      status: roomVerified ? 'Covered' : 'Unable to verify',
       exactPolicyClause:
         roomClause?.text ??
-        'Single Private A/C Room charges covered at actuals for network hospitalizations.',
+        (isUploadedPolicy
+          ? 'Unable to verify — room rent sub-limit clause not found in supplied policy document.'
+          : 'Single Private A/C Room charges covered at actuals for network hospitalizations.'),
       sourceDocument: roomClause?.documentName ?? policy.documentName,
-      sourcePage: roomClause?.pageNumber ?? 4,
-      explanation: 'Policy permits Single Private A/C Room without a restrictive daily rupee cap.',
+      sourceSection: roomClause?.section ?? null,
+      sourcePage: roomClause?.pageNumber ?? null,
+      explanation: roomVerified
+        ? 'In simple terms: your plan covers a standard Single Private A/C room without a fixed daily rupee cap.'
+        : 'Unable to verify room rent sub-limit because no room-rent clause was found in the uploaded policy.',
     });
   }
 
@@ -237,33 +339,69 @@ export function evaluatePolicyRulesDeterministically(
       status: withinCap ? 'Covered' : 'Conditionally covered',
       exactPolicyClause:
         subLimitClause?.text ??
-        `Illustrative treatment sub-limit for ${matchingSubLimitKey} is capped at ${formatINR(cap)}.`,
+        `Treatment sub-limit for ${matchingSubLimitKey} is capped at ${formatINR(cap)}.`,
       sourceDocument: subLimitClause?.documentName ?? policy.documentName,
-      sourcePage: subLimitClause?.pageNumber ?? 5,
+      sourceSection: subLimitClause?.section ?? null,
+      sourcePage: subLimitClause?.pageNumber ?? null,
       explanation: withinCap
-        ? 'Total billed amount falls within the illustrative procedure sub-limit.'
-        : 'Total billed amount exceeds the illustrative procedure sub-limit; excess requires patient liability disclosure or reviewer confirmation.',
+        ? `In simple terms: the total claimed bill (${formatINR(bill)}) is within the ${formatINR(cap)} procedure limit.`
+        : `In simple terms: this plan caps ${matchingSubLimitKey} at ${formatINR(cap)}. Because the bill is ${formatINR(bill)}, the ${formatINR(bill - cap)} excess is not covered by the insurer.`,
+    });
+  } else {
+    // Compare overall bill vs Sum Insured / Remaining Balance
+    const bill = claim.financials.declaredTotalBill;
+    const withinSumInsured = bill <= policy.remainingBalance;
+    findings.push({
+      id: `cov-${claim.id}-suminsured`,
+      ruleEvaluated: 'Sum Insured & Procedure Sub-Limit Check',
+      actualValue: `${formatINR(bill)} claimed`,
+      policyLimitOrCondition: `Sum Insured ${formatINR(policy.sumInsured)} (Remaining: ${formatINR(policy.remainingBalance)}; no procedure cap)`,
+      difference: withinSumInsured
+        ? `${formatINR(policy.remainingBalance - bill)} remaining under limit`
+        : `+${formatINR(bill - policy.remainingBalance)} exceeds remaining Sum Insured`,
+      status: withinSumInsured ? 'Covered' : 'Conditionally covered',
+      exactPolicyClause:
+        subLimitClause?.text ??
+        procClause?.text ??
+        `Medically necessary hospitalization is covered up to available Sum Insured of ${formatINR(policy.sumInsured)}.`,
+      sourceDocument: (subLimitClause ?? procClause)?.documentName ?? policy.documentName,
+      sourceSection: (subLimitClause ?? procClause)?.section ?? null,
+      sourcePage: (subLimitClause ?? procClause)?.pageNumber ?? null,
+      explanation: withinSumInsured
+        ? `In simple terms: there is no special cap for ${claim.procedure || 'this procedure'}, and the ${formatINR(bill)} bill is well within your ${formatINR(policy.remainingBalance)} available Sum Insured.`
+        : `In simple terms: the claimed amount exceeds your remaining Sum Insured by ${formatINR(bill - policy.remainingBalance)}.`,
     });
   }
 
   // 7. Co-payment & Deductible
   const copayClause = findClause(policy, 'copay');
+  const hasCopayEvidence = Boolean(copayClause) || !isUploadedPolicy || policy.coPaymentPercent > 0 || policy.deductibleAmount > 0;
   findings.push({
     id: `cov-${claim.id}-copay`,
     ruleEvaluated: 'Co-Payment & Deductible Terms',
     actualValue: `${policy.coPaymentPercent}% co-pay · ${formatINR(policy.deductibleAmount)} deductible`,
     policyLimitOrCondition: `Mandatory ${policy.coPaymentPercent}% co-pay, ${formatINR(policy.deductibleAmount)} deductible`,
-    difference:
-      policy.coPaymentPercent === 0 && policy.deductibleAmount === 0
+    difference: !hasCopayEvidence
+      ? 'Cost-sharing clause unavailable'
+      : policy.coPaymentPercent === 0 && policy.deductibleAmount === 0
         ? 'Zero cost-sharing'
         : 'Applied deterministically in settlement',
-    status: 'Covered',
+    status: hasCopayEvidence ? 'Covered' : 'Unable to verify',
     exactPolicyClause:
       copayClause?.text ??
-      `Applicable co-payment of ${policy.coPaymentPercent}% and per-claim deductible of ${formatINR(policy.deductibleAmount)} apply to eligible expenses.`,
+      (isUploadedPolicy && !hasCopayEvidence
+        ? 'Unable to verify — co-payment and deductible clause not found in supplied policy document.'
+        : `Applicable co-payment of ${policy.coPaymentPercent}% and per-claim deductible of ${formatINR(policy.deductibleAmount)} apply to eligible expenses.`),
     sourceDocument: copayClause?.documentName ?? policy.documentName,
-    sourcePage: copayClause?.pageNumber ?? 5,
-    explanation: 'Co-payment and deductible percentages are deterministically applied after eligible expense calculation.',
+    sourceSection: copayClause?.section ?? null,
+    sourcePage: copayClause?.pageNumber ?? null,
+    explanation:
+      copayClause?.plainLanguageExplanation ??
+      (!hasCopayEvidence
+        ? 'Unable to verify co-payment or deductible terms because no cost-sharing clause was extracted.'
+        : policy.coPaymentPercent === 0 && policy.deductibleAmount === 0
+          ? 'In simple terms: this plan has 0% co-payment and ₹0 deductible on covered network claims.'
+          : `In simple terms: you pay the fixed ${formatINR(policy.deductibleAmount)} deductible first, plus ${policy.coPaymentPercent}% of the remaining eligible bill.`),
   });
 
   // 8. Network hospital status
@@ -280,22 +418,175 @@ export function evaluatePolicyRulesDeterministically(
   findings.push({
     id: `cov-${claim.id}-network`,
     ruleEvaluated: 'Network Hospital Verification',
-    actualValue: `${claim.hospitalName} (${inNetworkMatch ? 'Listed in policy network' : claim.hospitalNetworkStatus})`,
+    actualValue: `${claim.hospitalName || 'Not specified'} (${inNetworkMatch ? 'Listed in policy network' : claim.hospitalNetworkStatus})`,
     policyLimitOrCondition: 'Cashless eligibility requires active network empanelment',
     difference: netStatus === 'Covered' ? 'Empaneled cashless provider' : 'Network status unconfirmed in supplied schedule',
     status: netStatus,
     exactPolicyClause:
       networkClause?.text ??
-      'Cashless hospitalization facility is available exclusively at empaneled network hospitals listed in the insurer schedule.',
+      (isUploadedPolicy
+        ? 'Unable to verify — network hospital clause not extracted from supplied policy document.'
+        : 'Cashless hospitalization facility is available exclusively at empaneled network hospitals listed in the insurer schedule.'),
     sourceDocument: networkClause?.documentName ?? policy.documentName,
-    sourcePage: networkClause?.pageNumber ?? 6,
+    sourceSection: networkClause?.section ?? null,
+    sourcePage: networkClause?.pageNumber ?? null,
     explanation:
       netStatus === 'Covered'
-        ? 'Hospital appears in the supplied network directory for cashless processing.'
-        : 'Supplied policy evidence does not confirm network empanelment for this hospital; unable to verify cashless eligibility automatically.',
+        ? 'In simple terms: the treating hospital is part of the insurer cashless network.'
+        : 'Unable to verify network empanelment automatically from the supplied policy evidence; human reviewer confirmation required.',
   });
 
   return findings;
+}
+
+const VALIDATED_FIELD_SPECS: {
+  fieldKey: CrossDocFieldComparison['fieldKey'];
+  label: string;
+  getCoreValue: (claim: Claim) => string | number | null;
+}[] = [
+  { fieldKey: 'patientName', label: 'Patient Name', getCoreValue: (c) => c.patientName || null },
+  { fieldKey: 'policyNumber', label: 'Policy Number', getCoreValue: (c) => c.policyNumber || null },
+  { fieldKey: 'admissionDate', label: 'Admission Date', getCoreValue: (c) => c.admissionDate || null },
+  { fieldKey: 'dischargeDate', label: 'Discharge Date', getCoreValue: (c) => c.dischargeDate || null },
+  { fieldKey: 'diagnosis', label: 'Diagnosis', getCoreValue: (c) => c.diagnosis || null },
+  { fieldKey: 'procedure', label: 'Procedure', getCoreValue: (c) => c.procedure || null },
+  {
+    fieldKey: 'totalBill',
+    label: 'Bill Amount',
+    getCoreValue: (c) => (c.financials.declaredTotalBill > 0 ? c.financials.declaredTotalBill : null),
+  },
+];
+
+function normalizeFieldValue(fieldKey: CrossDocFieldComparison['fieldKey'], val: string | number): string {
+  if (fieldKey === 'totalBill') {
+    const num = Number(String(val).replace(/[^0-9.-]/g, ''));
+    return Number.isFinite(num) ? String(Math.round(num)) : String(val).trim().toLowerCase();
+  }
+  return String(val).trim().toLowerCase().replace(/\s+/g, ' ');
+}
+
+function isBlankValue(val: string | number | null | undefined): boolean {
+  if (val === null || val === undefined) return true;
+  const s = String(val).trim();
+  return s === '' || s.toLowerCase() === 'not found' || s.toLowerCase() === 'not supplied';
+}
+
+export function buildCrossDocumentValidation(claim: Claim): {
+  fieldComparisons: CrossDocFieldComparison[];
+  missingFields: string[];
+} {
+  const fieldComparisons: CrossDocFieldComparison[] = [];
+  const missingFieldsSet = new Set<string>();
+
+  for (const spec of VALIDATED_FIELD_SPECS) {
+    const observations: CrossDocObservation[] = [];
+    const matchingExtracted = claim.extractedFields.filter((ef) => ef.fieldKey === spec.fieldKey);
+
+    for (const ef of matchingExtracted) {
+      if (!isBlankValue(ef.value)) {
+        observations.push({
+          documentName: ef.sourceDocumentName,
+          pageNumber: ef.pageNumber,
+          value: ef.value,
+        });
+      }
+    }
+
+    const coreVal = spec.getCoreValue(claim);
+    const coreNormalized = !isBlankValue(coreVal) ? normalizeFieldValue(spec.fieldKey, coreVal!) : null;
+
+    if (observations.length === 0 && coreVal !== null && !isBlankValue(coreVal)) {
+      observations.push({
+        documentName: 'Claim Record Summary',
+        pageNumber: null,
+        value: coreVal,
+      });
+    } else if (observations.length > 0 && coreNormalized !== null) {
+      const obsNorms = new Set(observations.map((o) => normalizeFieldValue(spec.fieldKey, o.value!)));
+      if (!obsNorms.has(coreNormalized)) {
+        observations.push({
+          documentName: 'Claim Record Summary',
+          pageNumber: null,
+          value: coreVal,
+        });
+      }
+    }
+
+    const distinctNorms = new Map<string, CrossDocObservation[]>();
+    for (const obs of observations) {
+      if (isBlankValue(obs.value)) continue;
+      const norm = normalizeFieldValue(spec.fieldKey, obs.value!);
+      const list = distinctNorms.get(norm) ?? [];
+      list.push(obs);
+      distinctNorms.set(norm, list);
+    }
+
+    if (observations.length === 0) {
+      missingFieldsSet.add(`${spec.label} (missing across uploaded documents)`);
+      fieldComparisons.push({
+        fieldKey: spec.fieldKey,
+        label: spec.label,
+        status: 'Missing',
+        canonicalValue: null,
+        observations: [],
+        conflictingDocuments: [],
+        detail: 'Missing — not found in supplied documents (never invented).',
+      });
+    } else if (distinctNorms.size > 1) {
+      const conflictingDocuments = Array.from(new Set(observations.map((o) => o.documentName)));
+      const detail = observations
+        .map((o) => {
+          const displayVal =
+            spec.fieldKey === 'totalBill' && typeof o.value === 'number'
+              ? formatINR(o.value)
+              : String(o.value);
+          return `${o.documentName}${o.pageNumber ? ` (p.${o.pageNumber})` : ''}: ${displayVal}`;
+        })
+        .join(' vs. ');
+
+      fieldComparisons.push({
+        fieldKey: spec.fieldKey,
+        label: spec.label,
+        status: 'Mismatch',
+        canonicalValue: coreVal ?? observations[0].value,
+        observations,
+        conflictingDocuments,
+        detail,
+      });
+    } else {
+      const uniqueDocNames = Array.from(new Set(observations.map((o) => o.documentName)));
+      fieldComparisons.push({
+        fieldKey: spec.fieldKey,
+        label: spec.label,
+        status: 'Matched',
+        canonicalValue: observations[0].value,
+        observations,
+        conflictingDocuments: [],
+        detail:
+          uniqueDocNames.length > 1
+            ? `Consistent across ${uniqueDocNames.join(', ')}`
+            : `Verified in ${uniqueDocNames[0]}`,
+      });
+    }
+  }
+
+  // Also capture any explicitly missing / "Not found" fields from uploaded/extracted fields or claim demographics
+  for (const ef of claim.extractedFields) {
+    if (isBlankValue(ef.value)) {
+      missingFieldsSet.add(`${ef.label} (not found in ${ef.sourceDocumentName})`);
+    }
+  }
+  if (claim.patientAge === null) {
+    missingFieldsSet.add('Patient Age (not supplied)');
+  }
+  if (!claim.patientGender) {
+    missingFieldsSet.add('Patient Gender (not supplied)');
+  }
+
+  return {
+    fieldComparisons,
+    missingFields: Array.from(missingFieldsSet),
+  };
 }
 
 export function runBillingAuditDeterministically(
@@ -398,81 +689,51 @@ export function runBillingAuditDeterministically(
     }
   }
 
-  // C. Cross-document mismatch (extracted fields vs claim summary)
-  const patientNames = new Set<string>();
-  const procedures = new Set<string>();
-  const admDates = new Set<string>();
-  const invoiceTotals = new Set<number>();
+  // C. Cross-document mismatch across all 7 key fields (exact conflicting documents)
+  const { fieldComparisons } = buildCrossDocumentValidation(claim);
+  for (const comp of fieldComparisons) {
+    if (comp.status !== 'Mismatch') continue;
 
-  for (const field of claim.extractedFields) {
-    if (field.value === null || field.value === '' || field.value === 'Not found') continue;
-    if (field.fieldKey === 'patientName') patientNames.add(String(field.value).trim());
-    if (field.fieldKey === 'procedure') procedures.add(String(field.value).trim());
-    if (field.fieldKey === 'admissionDate') admDates.add(String(field.value).trim());
-    if (field.fieldKey === 'totalBill' && typeof field.value === 'number') invoiceTotals.add(field.value);
-  }
-  if (claim.patientName) patientNames.add(claim.patientName.trim());
-  if (claim.procedure) procedures.add(claim.procedure.trim());
-  if (claim.admissionDate) admDates.add(claim.admissionDate.trim());
-  if (claim.financials.declaredTotalBill) invoiceTotals.add(claim.financials.declaredTotalBill);
+    let financialImpact = 0;
+    if (comp.fieldKey === 'totalBill') {
+      const nums = comp.observations
+        .map((o) => Number(String(o.value).replace(/[^0-9.-]/g, '')))
+        .filter((n) => Number.isFinite(n));
+      if (nums.length > 1) {
+        financialImpact = Math.abs(Math.max(...nums) - Math.min(...nums));
+      }
+    }
 
-  if (patientNames.size > 1) {
+    const severityMap: Record<CrossDocFieldComparison['fieldKey'], BillingAnomaly['severity']> = {
+      patientName: 'High',
+      policyNumber: 'High',
+      admissionDate: 'High',
+      dischargeDate: 'High',
+      diagnosis: 'Medium',
+      procedure: 'Medium',
+      totalBill: 'High',
+    };
+
+    const actionMap: Record<CrossDocFieldComparison['fieldKey'], string> = {
+      patientName: 'Verify patient identity against policy ID and admission record.',
+      policyNumber: 'Confirm active policy certificate number across hospital and insurer records.',
+      admissionDate: 'Clarify exact admission timestamp with hospital medical records.',
+      dischargeDate: 'Reconcile discharge timestamp between Discharge Summary and Hospital Invoice.',
+      diagnosis: 'Confirm clinical diagnosis wording with treating physician.',
+      procedure: 'Confirm procedure coding consistency with treating physician.',
+      totalBill: 'Reconcile pre-auth estimate or summary with final itemized invoice.',
+    };
+
     anomalies.push({
-      id: `anom-${claim.id}-mismatch-name`,
+      id: `anom-${claim.id}-mismatch-${comp.fieldKey}`,
       claimId: claim.id,
       category: 'Cross-Document Mismatch',
-      severity: 'High',
-      description: 'Patient name differs across supplied claim documents.',
-      evidence: `Observed values: ${Array.from(patientNames).join(' vs. ')}.`,
-      affectedDocument: 'Multiple Documents',
-      financialImpact: 0,
-      recommendedAction: 'Verify patient identity against policy ID and admission record.',
-      resolved: false,
-    });
-  }
-
-  if (procedures.size > 1) {
-    anomalies.push({
-      id: `anom-${claim.id}-mismatch-proc`,
-      claimId: claim.id,
-      category: 'Cross-Document Mismatch',
-      severity: 'Medium',
-      description: 'Procedure terminology varies across clinical and billing records.',
-      evidence: `Observed values: ${Array.from(procedures).join(' vs. ')}.`,
-      affectedDocument: 'Discharge Summary / Hospital Invoice',
-      financialImpact: 0,
-      recommendedAction: 'Confirm procedure coding consistency with treating physician.',
-      resolved: false,
-    });
-  }
-
-  if (admDates.size > 1) {
-    anomalies.push({
-      id: `anom-${claim.id}-mismatch-date`,
-      claimId: claim.id,
-      category: 'Cross-Document Mismatch',
-      severity: 'High',
-      description: 'Admission date mismatch detected across documents.',
-      evidence: `Observed admission dates: ${Array.from(admDates).join(' vs. ')}.`,
-      affectedDocument: 'Admission Form / Discharge Summary',
-      financialImpact: 0,
-      recommendedAction: 'Clarify exact admission timestamp with hospital medical records.',
-      resolved: false,
-    });
-  }
-
-  if (invoiceTotals.size > 1) {
-    const vals = Array.from(invoiceTotals);
-    anomalies.push({
-      id: `anom-${claim.id}-mismatch-total`,
-      claimId: claim.id,
-      category: 'Cross-Document Mismatch',
-      severity: 'High',
-      description: 'Total bill figure differs between Pre-Authorization / Summary and Hospital Invoice.',
-      evidence: `Observed bill totals: ${vals.map(formatINR).join(' vs. ')}.`,
-      affectedDocument: 'Hospital Invoice / Pre-Authorization Form',
-      financialImpact: Math.abs(Math.max(...vals) - Math.min(...vals)),
-      recommendedAction: 'Reconcile pre-auth estimate with final itemized invoice.',
+      severity: severityMap[comp.fieldKey],
+      description: `${comp.label} differs across claim documents (${comp.conflictingDocuments.join(' vs. ')}).`,
+      evidence: comp.detail,
+      affectedDocument: comp.conflictingDocuments.join(' vs. '),
+      financialImpact,
+      recommendedAction: actionMap[comp.fieldKey],
       resolved: false,
     });
   }
@@ -644,12 +905,14 @@ export function runPreFlightValidationDeterministically(
   const documentsVerified = REQUIRED_CLAIM_DOCUMENTS.filter((cat) => presentCategories.has(cat));
   const documentsMissing = REQUIRED_CLAIM_DOCUMENTS.filter((cat) => !presentCategories.has(cat));
 
-  const dataMismatches = billingAnomalies
-    .filter((a) => a.category === 'Cross-Document Mismatch')
-    .map((a) => ({
-      field: a.description,
-      details: a.evidence,
-      documents: [a.affectedDocument],
+  const { fieldComparisons, missingFields } = buildCrossDocumentValidation(claim);
+
+  const dataMismatches = fieldComparisons
+    .filter((c) => c.status === 'Mismatch')
+    .map((c) => ({
+      field: c.label,
+      details: c.detail,
+      documents: c.conflictingDocuments,
     }));
 
   const mathOrDuplicateAnomalies = billingAnomalies.filter(
@@ -750,6 +1013,8 @@ export function runPreFlightValidationDeterministically(
     documentsVerified,
     documentsMissing,
     dataMismatches,
+    fieldComparisons,
+    missingFields,
     policyIssues,
     billingAnomaliesCount: billingAnomalies.length,
     humanInterventionItems,

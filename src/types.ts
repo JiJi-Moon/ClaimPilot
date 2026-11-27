@@ -140,6 +140,7 @@ export interface CoverageFinding {
   status: CoverageStatus;
   exactPolicyClause: string;
   sourceDocument: string;
+  sourceSection?: string | null;
   sourcePage: number | null;
   explanation: string;
 }
@@ -173,6 +174,29 @@ export interface PreFlightCriterion {
   detail: string;
 }
 
+export interface CrossDocObservation {
+  documentName: string;
+  pageNumber: number | null;
+  value: string | number | null;
+}
+
+export interface CrossDocFieldComparison {
+  fieldKey:
+    | 'patientName'
+    | 'policyNumber'
+    | 'admissionDate'
+    | 'dischargeDate'
+    | 'diagnosis'
+    | 'procedure'
+    | 'totalBill';
+  label: string;
+  status: 'Matched' | 'Mismatch' | 'Missing';
+  canonicalValue: string | number | null;
+  observations: CrossDocObservation[];
+  conflictingDocuments: string[];
+  detail: string;
+}
+
 export interface PreFlightResult {
   claimId: string;
   readinessScore: number;
@@ -183,6 +207,8 @@ export interface PreFlightResult {
   documentsVerified: DocumentCategory[];
   documentsMissing: DocumentCategory[];
   dataMismatches: { field: string; details: string; documents: string[] }[];
+  fieldComparisons?: CrossDocFieldComparison[];
+  missingFields?: string[];
   policyIssues: string[];
   billingAnomaliesCount: number;
   humanInterventionItems: string[];

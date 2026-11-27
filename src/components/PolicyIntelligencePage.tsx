@@ -216,6 +216,48 @@ export const PolicyIntelligencePage: React.FC<PolicyIntelligencePageProps> = ({
         )}
       </div>
 
+      {/* Plain-Language Guide: Waiting Periods, Sub-Limits & Exclusions */}
+      {activePolicy && (
+        <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-3">
+          <h2 className="text-sm font-display font-semibold text-slate-900">
+            Plain-Language Policy Guide: Waiting Periods, Sub-Limits &amp; Exclusions
+          </h2>
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-4 text-xs">
+            <div className="p-3.5 rounded-lg bg-slate-50 border border-slate-200 space-y-1">
+              <div className="font-semibold text-slate-900">Waiting Periods</div>
+              <p className="text-slate-600 leading-relaxed">
+                Initial waiting period is <strong className="font-mono">{activePolicy.waitingPeriodMonths} month(s)</strong>, and pre-existing condition waiting is <strong className="font-mono">{activePolicy.preExistingWaitingMonths} months</strong>. Current policy tenure is <strong className="font-mono">{activePolicy.policyTenureMonths} months</strong>.
+              </p>
+            </div>
+            <div className="p-3.5 rounded-lg bg-slate-50 border border-slate-200 space-y-1">
+              <div className="font-semibold text-slate-900">Room Rent &amp; Procedure Sub-Limits</div>
+              <p className="text-slate-600 leading-relaxed">
+                Daily room cap:{' '}
+                <strong className="font-mono">
+                  {activePolicy.roomRentLimitPerDay !== null
+                    ? `${formatINR(activePolicy.roomRentLimitPerDay)}/day`
+                    : 'No fixed rupee cap'}
+                </strong>
+                .{' '}
+                {Object.keys(activePolicy.procedureSubLimits).length > 0
+                  ? `Procedure caps: ${Object.entries(activePolicy.procedureSubLimits)
+                      .map(([k, v]) => `${k} (${formatINR(v)})`)
+                      .join(', ')}.`
+                  : 'No procedure-specific rupee sub-limit listed; covered up to Sum Insured.'}
+              </p>
+            </div>
+            <div className="p-3.5 rounded-lg bg-slate-50 border border-slate-200 space-y-1">
+              <div className="font-semibold text-slate-900">Listed Exclusions</div>
+              <p className="text-slate-600 leading-relaxed">
+                {activePolicy.exclusions.length > 0
+                  ? `Items not covered under this plan: ${activePolicy.exclusions.join(', ')}.`
+                  : 'Unable to verify — no exclusion list extracted from this policy.'}
+              </p>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Deterministic Coverage Assessment Table */}
       {claim && (
         <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
@@ -225,7 +267,7 @@ export const PolicyIntelligencePage: React.FC<PolicyIntelligencePageProps> = ({
                 Deterministic Policy Rule Evaluation — {claim.id} ({claim.procedure})
               </h2>
               <p className="text-xs text-slate-500">
-                Every rule is evaluated deterministically from structured claim and policy fields. Missing evidence returns &quot;Unable to verify&quot;.
+                Every rule is evaluated deterministically from structured claim and policy fields. Missing evidence returns &quot;Unable to verify&quot; — policies never auto-reject claims.
               </p>
             </div>
           </div>
@@ -235,10 +277,10 @@ export const PolicyIntelligencePage: React.FC<PolicyIntelligencePageProps> = ({
                 <tr className="bg-slate-50 border-b border-slate-200 text-[11px] font-semibold text-slate-500">
                   <th className="py-3 px-4">Rule Evaluated</th>
                   <th className="py-3 px-4">Finding</th>
-                  <th className="py-3 px-4">Actual Value</th>
+                  <th className="py-3 px-4">Actual Claimed Value</th>
                   <th className="py-3 px-4">Policy Limit / Condition</th>
-                  <th className="py-3 px-4">Difference</th>
-                  <th className="py-3 px-4">Clause Citation & Plain-Language Explanation</th>
+                  <th className="py-3 px-4">Comparison / Variance</th>
+                  <th className="py-3 px-4">Supporting Clause, Section, Page &amp; Simple Explanation</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
@@ -259,21 +301,22 @@ export const PolicyIntelligencePage: React.FC<PolicyIntelligencePageProps> = ({
                         {f.status}
                       </span>
                     </td>
-                    <td className="py-3.5 px-4 text-slate-700 font-mono text-[11px]">
+                    <td className="py-3.5 px-4 text-slate-700 font-mono text-[11px] tabular-nums">
                       {f.actualValue}
                     </td>
                     <td className="py-3.5 px-4 text-slate-700">
                       {f.policyLimitOrCondition}
                     </td>
-                    <td className="py-3.5 px-4 text-slate-700 font-mono text-[11px]">
+                    <td className="py-3.5 px-4 text-slate-700 font-mono text-[11px] tabular-nums">
                       {f.difference}
                     </td>
-                    <td className="py-3.5 px-4 max-w-md space-y-1">
+                    <td className="py-3.5 px-4 max-w-md space-y-1.5">
                       <p className="text-slate-700 italic">&ldquo;{f.exactPolicyClause}&rdquo;</p>
-                      <p className="text-slate-600">{f.explanation}</p>
-                      <div className="text-[11px] font-mono text-slate-400">
-                        Source: {f.sourceDocument}
-                        {f.sourcePage ? ` · Page ${f.sourcePage}` : ''}
+                      <p className="text-slate-700">{f.explanation}</p>
+                      <div className="text-[11px] font-mono text-slate-500">
+                        Document: {f.sourceDocument} ·{' '}
+                        {f.sourceSection ? f.sourceSection : 'Section unavailable'} ·{' '}
+                        {f.sourcePage ? `PDF Page ${f.sourcePage}` : 'Page unavailable'}
                       </div>
                     </td>
                   </tr>

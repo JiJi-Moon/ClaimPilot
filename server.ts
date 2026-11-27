@@ -805,6 +805,7 @@ async function startServer() {
       recomputeClaimEngines(db, claim);
 
       if (claim.preFlight.documentsMissing.length === 0) {
+        claim.currentStage = 'Insurance reviewer assessment';
         claim.currentOwner = 'Insurance Reviewer';
         claim.pendingAction = 'Insurance reviewer assessment of complete packet';
         claim.reasonForDelay =

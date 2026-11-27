@@ -130,8 +130,13 @@ export function generateClaimPdfBuffer(claim: Claim, policy: Policy | undefined)
     if (pf.dataMismatches.length > 0) {
       kvRow(
         'Cross-Document Mismatches',
-        pf.dataMismatches.map((m) => `${m.field}: ${m.details}`).join(' | ')
+        pf.dataMismatches
+          .map((m) => `${m.field} [${m.documents.join(' vs. ')}]: ${m.details}`)
+          .join(' | ')
       );
+    }
+    if (pf.missingFields && pf.missingFields.length > 0) {
+      kvRow('Missing Extracted Info', pf.missingFields.join(', '));
     }
 
     // 5. Billing Audit & Anomaly Findings
@@ -181,11 +186,16 @@ export function generateClaimPdfBuffer(claim: Claim, policy: Policy | undefined)
         .fontSize(8.5)
         .fillColor('#334155')
         .text(`Actual: ${f.actualValue} | Policy Condition: ${f.policyLimitOrCondition} | Diff: ${f.difference}`);
+      const citationParts = [
+        f.sourceDocument,
+        f.sourceSection || null,
+        f.sourcePage ? `p.${f.sourcePage}` : null,
+      ].filter(Boolean);
       doc
         .font('Helvetica')
         .fontSize(8)
         .fillColor('#475569')
-        .text(`Citation (${f.sourceDocument}${f.sourcePage ? `, p.${f.sourcePage}` : ''}): "${f.exactPolicyClause}"`);
+        .text(`Citation (${citationParts.join(' · ')}): "${f.exactPolicyClause}"`);
       doc.moveDown(0.35);
     }
 

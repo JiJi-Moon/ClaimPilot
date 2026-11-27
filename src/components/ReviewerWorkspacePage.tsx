@@ -425,16 +425,16 @@ export const ReviewerWorkspacePage: React.FC<ReviewerWorkspacePageProps> = ({
             )}
           </div>
 
-          {/* 9 & 10: AI-Generated Summary + Evidence Quality */}
-          <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-3">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+          {/* Consolidated Claim Assessment Summary */}
+          <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-3 border-b border-slate-100">
               <div className="flex items-center gap-2">
                 <Sparkles className="w-4 h-4 text-blue-700" />
                 <h3 className="text-sm font-display font-semibold text-slate-900">
-                  AI-Assisted Claim Assessment Summary
+                  Consolidated Claim Assessment
                 </h3>
                 <span className="text-[11px] font-mono text-slate-500">
-                  · Source: {claim.aiSummaryOrigin}
+                  · AI Summary Origin: {claim.aiSummaryOrigin}
                 </span>
               </div>
               <button
@@ -445,18 +445,73 @@ export const ReviewerWorkspacePage: React.FC<ReviewerWorkspacePageProps> = ({
                 {generatingAi ? 'Generating via Gemini...' : 'Generate Fresh AI Summary'}
               </button>
             </div>
-            <p className="text-xs text-slate-700 leading-relaxed">{claim.aiSummary}</p>
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 pt-3 border-t border-slate-100 text-xs">
+
+            <div className="space-y-1">
+              <div className="text-[11px] font-semibold text-slate-500">
+                AI-Generated Summary (Advisory Only — Never Auto-Approves or Auto-Rejects)
+              </div>
+              <p className="text-xs text-slate-700 leading-relaxed">{claim.aiSummary}</p>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 pt-3 border-t border-slate-100 text-xs">
               <div>
-                <div className="text-slate-500">Pre-Flight Completeness</div>
+                <div className="text-slate-500">Document Completeness</div>
                 <div className="font-mono font-bold text-slate-900 mt-0.5 tabular-nums">
-                  {claim.preFlight.readinessScore}/100
+                  {claim.preFlight.documentsVerified.length}/7 verified · {claim.preFlight.readinessScore}/100
                 </div>
               </div>
+              <div>
+                <div className="text-slate-500">Missing Documents</div>
+                <div className={`font-semibold mt-0.5 ${claim.preFlight.documentsMissing.length > 0 ? 'text-amber-700' : 'text-teal-700'}`}>
+                  {claim.preFlight.documentsMissing.length === 0
+                    ? 'None (Complete)'
+                    : claim.preFlight.documentsMissing.join(', ')}
+                </div>
+              </div>
+              <div>
+                <div className="text-slate-500">Policy Coverage Findings</div>
+                <div className="font-semibold text-slate-900 mt-0.5">
+                  {claim.coverageFindings.filter((f) => f.status === 'Covered').length}/{claim.coverageFindings.length} Covered ·{' '}
+                  <span className={claim.preFlight.policyIssues.length > 0 ? 'text-amber-700' : 'text-teal-700'}>
+                    {claim.preFlight.policyIssues.length} conditional/unverified
+                  </span>
+                </div>
+              </div>
+              <div>
+                <div className="text-slate-500">Billing Anomalies &amp; Mismatches</div>
+                <div className={`font-semibold mt-0.5 ${claim.billingAnomalies.length > 0 ? 'text-red-700' : 'text-teal-700'}`}>
+                  {claim.billingAnomalies.length} billing flag(s) · {claim.preFlight.dataMismatches.length} doc mismatch(es)
+                </div>
+              </div>
+              <div className="sm:col-span-2">
+                <div className="text-slate-500">Evidence &amp; Policy Citations</div>
+                <div className="text-slate-800 mt-0.5 font-mono text-[11px]">
+                  {claim.coverageFindings
+                    .filter((f) => f.sourceSection || f.sourcePage)
+                    .slice(0, 4)
+                    .map((f) => `${f.sourceSection || f.ruleEvaluated}${f.sourcePage ? ` (p.${f.sourcePage})` : ''}`)
+                    .join(' · ') || 'No policy page citations available'}
+                </div>
+              </div>
+              <div className="sm:col-span-2">
+                <div className="text-slate-500">Recommended Next Action</div>
+                <div className="font-semibold text-slate-900 mt-0.5">
+                  {claim.preFlight.recommendation} — {claim.nextExpectedAction}
+                </div>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 pt-3 border-t border-slate-100 text-xs">
               <div>
                 <div className="text-slate-500">Evidence Quality Index</div>
                 <div className="font-mono font-bold text-slate-900 mt-0.5 tabular-nums">
                   {claim.evidenceQualityScore}/100
+                </div>
+              </div>
+              <div>
+                <div className="text-slate-500">Declared Total Bill</div>
+                <div className="font-mono font-bold text-slate-900 mt-0.5 tabular-nums">
+                  {formatINR(claim.settlementEstimate.totalHospitalBill)}
                 </div>
               </div>
               <div>
@@ -584,7 +639,8 @@ export const ReviewerWorkspacePage: React.FC<ReviewerWorkspacePageProps> = ({
                     <div className="text-slate-600">{f.explanation}</div>
                     <div className="text-[11px] font-mono text-slate-400">
                       Citation: &ldquo;{f.exactPolicyClause}&rdquo; ({f.sourceDocument}
-                      {f.sourcePage ? `, p.${f.sourcePage}` : ''})
+                      {f.sourceSection ? ` · ${f.sourceSection}` : ''}
+                      {f.sourcePage ? ` · Page ${f.sourcePage}` : ''})
                     </div>
                   </div>
                   <div className={`font-semibold shrink-0 ${getStatusTextClass(f.status)}`}>

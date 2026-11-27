@@ -1,15 +1,32 @@
 import React, { useEffect, useState } from 'react';
 import {
+  AlertTriangle,
   CheckCircle2,
   FileText,
   FileUp,
+  HelpCircle,
   Info,
   Save,
   Sparkles,
   UploadCloud,
 } from 'lucide-react';
-import type { Claim, DocumentCategory, ExtractedField } from '../types';
-import { formatBytes, formatDateTime } from '../utils/format';
+import type { Claim, ClaimDocument, DocumentCategory, ExtractedField } from '../types';
+import { formatBytes, formatDateTime, formatINR } from '../utils/format';
+
+function formatExtractionSource(source: ClaimDocument['extractionSource']): string {
+  switch (source) {
+    case 'gemini-ai':
+      return 'Gemini AI';
+    case 'pdfjs-text':
+      return 'Fallback Processing (PDF.js)';
+    case 'deterministic-fallback':
+      return 'Fallback Processing (Deterministic)';
+    case 'pre-seeded-demo':
+      return 'Pre-Seeded Demo';
+    default:
+      return source;
+  }
+}
 
 interface DocumentIntelligencePageProps {
   claims: Claim[];
@@ -355,66 +372,246 @@ export const DocumentIntelligencePage: React.FC<DocumentIntelligencePageProps> =
         )}
       </div>
 
-      {/* Processed Document Repository */}
-      <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-        <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between">
-          <div>
-            <h2 className="text-sm font-display font-semibold text-slate-900">
-              Processed Claim Documents ({claim.documents.length})
-            </h2>
-            <p className="text-xs text-slate-500">
-              Missing required categories:{' '}
-              {claim.preFlight.documentsMissing.length > 0
-                ? claim.preFlight.documentsMissing.join(', ')
-                : 'None (Packet Complete)'}
-            </p>
+      {/* Smart Document Validation: Cross-Document Consistency & Missing Data */}
+      {(() => {
+        const comparisons = claim.preFlight.fieldComparisons ?? [];
+        const missingFields = claim.preFlight.missingFields ?? [];
+        const mismatchedDocNames = new Set(
+          comparisons.flatMap((c) => c.conflictingDocuments)
+        );
+        const mismatchCount = comparisons.filter((c) => c.status === 'Mismatch').length;
+
+        return (
+          <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+            <div className="px-5 py-4 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <div>
+                <h2 className="text-sm font-display font-semibold text-slate-900">
+                  Smart Document Validation &amp; Cross-Document Consistency ({claim.id})
+                </h2>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Compares patient name, policy number, admission/discharge dates, diagnosis, procedure, and bill amount across uploaded documents. Missing fields are never invented.
+                </p>
+              </div>
+              <div className="text-xs font-mono shrink-0">
+                {mismatchCount === 0 ? (
+                  <span className="text-teal-700 font-semibold">0 Mismatches Detected</span>
+                ) : (
+                  <span className="text-red-700 font-semibold">
+                    {mismatchCount} Cross-Document Mismatch{mismatchCount > 1 ? 'es' : ''}
+                  </span>
+                )}
+              </div>
+            </div>
+
+            {/* Missing Documents & Missing Extracted Info */}
+            <div className="grid grid-cols-1 md:grid-cols-2 divide-y md:divide-y-0 md:divide-x divide-slate-200 border-b border-slate-200 text-xs">
+              <div className="p-4 space-y-1.5">
+                <div className="font-semibold text-slate-800">Missing Required Documents</div>
+                {claim.preFlight.documentsMissing.length === 0 ? (
+                  <div className="text-teal-700 flex items-center gap-1.5">
+                    <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                    All 7 required document categories are present.
+                  </div>
+                ) : (
+                  <ul className="space-y-1 text-amber-800">
+                    {claim.preFlight.documentsMissing.map((docCat) => (
+                      <li key={docCat} className="flex items-center gap-1.5 font-medium">
+                        <AlertTriangle className="w-3.5 h-3.5 shrink-0 text-amber-600" />
+                        <span>Missing Document: {docCat}</span>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+              <div className="p-4 space-y-1.5">
+                <div className="font-semibold text-slate-800">
+                  Missing Information Across Packet
+                </div>
+                {missingFields.length === 0 ? (
+                  <div className="text-teal-700 flex items-center gap-1.5">
+                    <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                    All core patient, clinical, and financial fields supplied.
+                  </div>
+                ) : (
+                  <ul className="space-y-1 text-amber-800">
+                    {missingFields.map((mf) => (
+                      <li key={mf} className="flex items-center gap-1.5">
+                        <HelpCircle className="w-3.5 h-3.5 shrink-0 text-amber-600" />
+                        <span>{mf}</span>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            </div>
+
+            {/* 7-Field Cross-Document Comparison Table */}
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse text-xs">
+                <thead>
+                  <tr className="bg-slate-50 border-b border-slate-200 text-[11px] font-semibold text-slate-500">
+                    <th className="py-2.5 px-4">Compared Field</th>
+                    <th className="py-2.5 px-4">Validation Status</th>
+                    <th className="py-2.5 px-4">Observed Values by Document</th>
+                    <th className="py-2.5 px-4">Conflicting Documents / Summary</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {comparisons.map((comp) => (
+                    <tr
+                      key={comp.fieldKey}
+                      className={comp.status === 'Mismatch' ? 'bg-red-50/40' : undefined}
+                    >
+                      <td className="py-3 px-4 font-semibold text-slate-900 whitespace-nowrap">
+                        {comp.label}
+                      </td>
+                      <td className="py-3 px-4 whitespace-nowrap">
+                        {comp.status === 'Matched' ? (
+                          <span className="inline-flex items-center gap-1.5 font-semibold text-teal-700">
+                            <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                            Matched
+                          </span>
+                        ) : comp.status === 'Mismatch' ? (
+                          <span className="inline-flex items-center gap-1.5 font-semibold text-red-700">
+                            <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                            Mismatch
+                          </span>
+                        ) : (
+                          <span className="inline-flex items-center gap-1.5 font-semibold text-amber-700">
+                            <HelpCircle className="w-3.5 h-3.5 shrink-0" />
+                            Missing
+                          </span>
+                        )}
+                      </td>
+                      <td className="py-3 px-4 space-y-1">
+                        {comp.observations.length === 0 ? (
+                          <span className="text-amber-700 italic">Not found in documents</span>
+                        ) : (
+                          comp.observations.map((obs, idx) => (
+                            <div
+                              key={`${obs.documentName}-${idx}`}
+                              className={`text-[11px] flex flex-wrap items-center gap-1.5 ${
+                                comp.status === 'Mismatch' ? 'text-red-800 font-medium' : 'text-slate-700'
+                              }`}
+                            >
+                              <span className="font-mono text-slate-500">
+                                {obs.documentName}
+                                {obs.pageNumber ? ` (p.${obs.pageNumber})` : ''}:
+                              </span>
+                              <span className="font-mono font-semibold tabular-nums">
+                                {comp.fieldKey === 'totalBill' && typeof obs.value === 'number'
+                                  ? formatINR(obs.value)
+                                  : String(obs.value)}
+                              </span>
+                            </div>
+                          ))
+                        )}
+                      </td>
+                      <td className="py-3 px-4 text-[11px]">
+                        {comp.status === 'Mismatch' ? (
+                          <div className="space-y-0.5">
+                            <div className="font-semibold text-red-700">
+                              Conflicting files: {comp.conflictingDocuments.join(' vs. ')}
+                            </div>
+                            <div className="text-red-700">{comp.detail}</div>
+                          </div>
+                        ) : (
+                          <span className="text-slate-600">{comp.detail}</span>
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+
+            {/* Processed Document Repository inside same section or cleanly separated */}
+            <div className="border-t border-slate-200">
+              <div className="px-5 py-3.5 bg-slate-50/70 border-b border-slate-200 flex items-center justify-between">
+                <div>
+                  <h3 className="text-xs font-display font-semibold text-slate-900">
+                    Processed Claim Documents ({claim.documents.length})
+                  </h3>
+                </div>
+                <span className="text-[11px] text-slate-500">
+                  Extraction sources: Gemini AI or Fallback Processing
+                </span>
+              </div>
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse text-xs">
+                  <thead>
+                    <tr className="bg-slate-50 border-b border-slate-200 text-[11px] font-semibold text-slate-500">
+                      <th className="py-2.5 px-4">File Name</th>
+                      <th className="py-2.5 px-4">Category</th>
+                      <th className="py-2.5 px-4">Extraction Source</th>
+                      <th className="py-2.5 px-4 text-right">Pages</th>
+                      <th className="py-2.5 px-4">SHA-256 Digest</th>
+                      <th className="py-2.5 px-4">Validation</th>
+                      <th className="py-2.5 px-4">Uploaded</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {claim.documents.map((doc) => {
+                      const hasMismatch = mismatchedDocNames.has(doc.fileName);
+                      return (
+                        <tr
+                          key={doc.id}
+                          className={hasMismatch ? 'bg-red-50/40 hover:bg-red-50/60' : 'hover:bg-slate-50/70'}
+                        >
+                          <td className="py-3 px-4 font-medium text-slate-900">
+                            <div className="flex items-center gap-2">
+                              <FileText
+                                className={`w-3.5 h-3.5 shrink-0 ${
+                                  hasMismatch ? 'text-red-600' : 'text-slate-400'
+                                }`}
+                              />
+                              <span>{doc.fileName}</span>
+                            </div>
+                            <div className="text-[11px] text-slate-500 mt-0.5 line-clamp-1">
+                              {doc.rawTextPreview}
+                            </div>
+                          </td>
+                          <td className="py-3 px-4 text-slate-700 whitespace-nowrap">{doc.category}</td>
+                          <td className="py-3 px-4 text-[11px] whitespace-nowrap">
+                            <span
+                              className={`font-medium ${
+                                doc.extractionSource === 'gemini-ai'
+                                  ? 'text-blue-700'
+                                  : doc.extractionSource === 'pre-seeded-demo'
+                                    ? 'text-slate-600'
+                                    : 'text-amber-700'
+                              }`}
+                            >
+                              {formatExtractionSource(doc.extractionSource)}
+                            </span>
+                          </td>
+                          <td className="py-3 px-4 text-right font-mono tabular-nums">{doc.pageCount}</td>
+                          <td className="py-3 px-4 font-mono text-[11px] text-slate-500">
+                            {doc.sha256Hash.slice(0, 12)}…
+                          </td>
+                          <td className="py-3 px-4 font-medium whitespace-nowrap">
+                            {hasMismatch ? (
+                              <span className="inline-flex items-center gap-1 text-red-700">
+                                <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                                Mismatch Flagged
+                              </span>
+                            ) : (
+                              <span className="text-teal-700">{doc.processingStatus}</span>
+                            )}
+                          </td>
+                          <td className="py-3 px-4 font-mono text-[11px] text-slate-500 whitespace-nowrap">
+                            {formatDateTime(doc.uploadTimestamp)}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </div>
           </div>
-        </div>
-        <div className="overflow-x-auto">
-          <table className="w-full text-left border-collapse text-xs">
-            <thead>
-              <tr className="bg-slate-50 border-b border-slate-200 text-[11px] font-semibold text-slate-500">
-                <th className="py-2.5 px-4">File Name</th>
-                <th className="py-2.5 px-4">Category</th>
-                <th className="py-2.5 px-4">Source / Origin</th>
-                <th className="py-2.5 px-4 text-right">Pages</th>
-                <th className="py-2.5 px-4">SHA-256 Digest</th>
-                <th className="py-2.5 px-4">Status</th>
-                <th className="py-2.5 px-4">Uploaded</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100">
-              {claim.documents.map((doc) => (
-                <tr key={doc.id} className="hover:bg-slate-50/70">
-                  <td className="py-3 px-4 font-medium text-slate-900">
-                    <div className="flex items-center gap-2">
-                      <FileText className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                      <span>{doc.fileName}</span>
-                    </div>
-                    <div className="text-[11px] text-slate-500 mt-0.5 line-clamp-1">
-                      {doc.rawTextPreview}
-                    </div>
-                  </td>
-                  <td className="py-3 px-4 text-slate-700 whitespace-nowrap">{doc.category}</td>
-                  <td className="py-3 px-4 font-mono text-[11px] text-slate-600 whitespace-nowrap">
-                    {doc.extractionSource}
-                  </td>
-                  <td className="py-3 px-4 text-right font-mono tabular-nums">{doc.pageCount}</td>
-                  <td className="py-3 px-4 font-mono text-[11px] text-slate-500">
-                    {doc.sha256Hash.slice(0, 12)}…
-                  </td>
-                  <td className="py-3 px-4 font-medium text-teal-700 whitespace-nowrap">
-                    {doc.processingStatus}
-                  </td>
-                  <td className="py-3 px-4 font-mono text-[11px] text-slate-500 whitespace-nowrap">
-                    {formatDateTime(doc.uploadTimestamp)}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      </div>
+        );
+      })()}
 
       {/* Editable Structured Extraction Forms */}
       <form onSubmit={handleSaveAll} className="bg-white border border-slate-200 rounded-xl p-6 space-y-6">

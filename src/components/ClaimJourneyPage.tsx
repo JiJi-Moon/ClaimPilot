@@ -85,6 +85,80 @@ export const ClaimJourneyPage: React.FC<ClaimJourneyPageProps> = ({
         </select>
       </div>
 
+      {/* All Pending Claims Delay Tracker */}
+      {(() => {
+        const pendingClaims = claims.filter(
+          (c) => c.currentStatusLabel !== 'Approved' && c.currentStatusLabel !== 'Rejected'
+        );
+        return (
+          <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+            <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between">
+              <div>
+                <h2 className="text-sm font-display font-semibold text-slate-900">
+                  Pending Claims Delay &amp; Ownership Tracker ({pendingClaims.length})
+                </h2>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Real-time bottleneck accountability across all pending claims. Select any row to inspect its lifecycle timeline below.
+                </p>
+              </div>
+            </div>
+            {pendingClaims.length === 0 ? (
+              <div className="p-6 text-xs text-slate-500 text-center">
+                All claims have reached a final decision (Approved or Rejected).
+              </div>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse text-xs">
+                  <thead>
+                    <tr className="bg-slate-50 border-b border-slate-200 text-[11px] font-semibold text-slate-500">
+                      <th className="py-2.5 px-4">Claim &amp; Status</th>
+                      <th className="py-2.5 px-4">Responsible Stakeholder</th>
+                      <th className="py-2.5 px-4">Pending Action</th>
+                      <th className="py-2.5 px-4">Exact Reason for Delay</th>
+                      <th className="py-2.5 px-4">Last Updated</th>
+                      <th className="py-2.5 px-4">Next Required Action</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {pendingClaims.map((c) => {
+                      const isSelected = c.id === claim.id;
+                      return (
+                        <tr
+                          key={c.id}
+                          onClick={() => onSelectClaimId(c.id)}
+                          className={`cursor-pointer align-top transition-colors ${
+                            isSelected ? 'bg-blue-50/70' : 'hover:bg-slate-50'
+                          }`}
+                        >
+                          <td className="py-3 px-4 whitespace-nowrap">
+                            <div className="font-mono font-semibold text-blue-700">{c.id}</div>
+                            <div className="text-slate-900 font-medium">{c.patientName}</div>
+                            <div className={`font-semibold text-[11px] mt-0.5 ${getStatusTextClass(c.currentStatusLabel)}`}>
+                              {c.currentStatusLabel} · {c.currentStage}
+                            </div>
+                          </td>
+                          <td className="py-3 px-4 font-semibold text-slate-900 whitespace-nowrap">
+                            {c.currentOwner}
+                          </td>
+                          <td className="py-3 px-4 text-slate-700 min-w-[180px]">{c.pendingAction}</td>
+                          <td className="py-3 px-4 text-slate-700 min-w-[200px]">{c.reasonForDelay}</td>
+                          <td className="py-3 px-4 font-mono text-[11px] text-slate-500 whitespace-nowrap tabular-nums">
+                            {formatDateTime(c.lastUpdated)}
+                          </td>
+                          <td className="py-3 px-4 text-slate-800 font-medium min-w-[180px]">
+                            {c.nextExpectedAction}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        );
+      })()}
+
       {/* Delay Explanation & Current Ownership Panel */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
         <div className="lg:col-span-7 bg-white border border-slate-200 rounded-xl p-5 space-y-4">
@@ -104,7 +178,7 @@ export const ClaimJourneyPage: React.FC<ClaimJourneyPageProps> = ({
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-3 border-t border-slate-100 text-xs">
             <div>
-              <div className="text-slate-500">Current Responsible Owner</div>
+              <div className="text-slate-500">Current Responsible Stakeholder</div>
               <div className="font-semibold text-slate-900 mt-1 flex items-center gap-1.5">
                 <User className="w-3.5 h-3.5 text-blue-700" />
                 {claim.currentOwner}
@@ -112,7 +186,7 @@ export const ClaimJourneyPage: React.FC<ClaimJourneyPageProps> = ({
             </div>
             <div>
               <div className="text-slate-500">Last Updated Timestamp</div>
-              <div className="font-mono font-medium text-slate-800 mt-1">
+              <div className="font-mono font-medium text-slate-800 mt-1 tabular-nums">
                 {formatDateTime(claim.lastUpdated)}
               </div>
             </div>
@@ -127,11 +201,11 @@ export const ClaimJourneyPage: React.FC<ClaimJourneyPageProps> = ({
         <div className="lg:col-span-5 bg-white border border-slate-200 rounded-xl p-5 space-y-3">
           <h2 className="text-sm font-display font-semibold text-slate-900 flex items-center gap-2">
             <AlertCircle className="w-4 h-4 text-amber-700" />
-            Why Is This Claim Pending & Who Acts Next?
+            Exact Reason for Delay &amp; Next Required Action
           </h2>
           <p className="text-xs text-slate-700 leading-relaxed">{claim.reasonForDelay}</p>
           <div className="pt-2 border-t border-slate-100 text-xs">
-            <span className="text-slate-500 font-medium">Next Expected Action: </span>
+            <span className="text-slate-500 font-medium">Next Required Action: </span>
             <span className="text-slate-900 font-semibold">{claim.nextExpectedAction}</span>
           </div>
         </div>
@@ -139,13 +213,10 @@ export const ClaimJourneyPage: React.FC<ClaimJourneyPageProps> = ({
 
       {/* Hospital Response Form if Query / Missing Docs Open */}
       {(openRequests.length > 0 || claim.currentOwner === 'Hospital Administrator') && (
-        <form
-          onSubmit={handleRespond}
-          className="bg-white border border-blue-200 rounded-xl p-5 space-y-3"
-        >
+        <div className="bg-white border border-blue-200 rounded-xl p-5 space-y-3">
           <div className="flex items-center justify-between">
             <h3 className="text-sm font-display font-semibold text-slate-900">
-              Hospital Clarification / Query Response ({activeRole})
+              Hospital Clarification / Query Response (Current Owner: {claim.currentOwner})
             </h3>
             <span className="text-xs font-mono text-amber-700">
               {openRequests.length} open request(s)
@@ -159,25 +230,36 @@ export const ClaimJourneyPage: React.FC<ClaimJourneyPageProps> = ({
               <p className="text-amber-800 mt-0.5">{req.customQuery}</p>
             </div>
           ))}
-          <div className="flex flex-col sm:flex-row gap-2">
-            <input
-              type="text"
-              value={responseText}
-              onChange={(e) => setResponseText(e.target.value)}
-              placeholder="Enter hospital response or confirm uploaded clarification..."
-              className="flex-1 px-3 py-2 text-xs border border-slate-200 rounded-lg"
-              required
-            />
-            <button
-              type="submit"
-              disabled={sending}
-              className="px-4 py-2 text-xs font-medium bg-[#0F253E] text-white rounded-lg hover:bg-slate-800 flex items-center justify-center gap-1.5 whitespace-nowrap"
-            >
-              <Send className="w-3.5 h-3.5" />
-              {sending ? 'Submitting...' : 'Submit Hospital Response'}
-            </button>
-          </div>
-        </form>
+          {activeRole === 'Hospital Administrator' ? (
+            <form onSubmit={handleRespond} className="space-y-2">
+              <div className="flex flex-col sm:flex-row gap-2">
+                <input
+                  type="text"
+                  value={responseText}
+                  onChange={(e) => setResponseText(e.target.value)}
+                  placeholder="Enter hospital response or confirm uploaded clarification..."
+                  className="flex-1 px-3 py-2 text-xs border border-slate-200 rounded-lg"
+                  required
+                />
+                <button
+                  type="submit"
+                  disabled={sending}
+                  className="px-4 py-2 text-xs font-medium bg-[#0F253E] text-white rounded-lg hover:bg-slate-800 flex items-center justify-center gap-1.5 whitespace-nowrap"
+                >
+                  <Send className="w-3.5 h-3.5" />
+                  {sending ? 'Submitting...' : 'Submit Hospital Response'}
+                </button>
+              </div>
+              <p className="text-[11px] text-slate-500">
+                Submitting a hospital response updates the stage to &ldquo;Hospital response received&rdquo; and returns claim ownership to the Insurance Reviewer.
+              </p>
+            </form>
+          ) : (
+            <div className="text-xs text-slate-600 bg-slate-50 border border-slate-200 rounded-lg p-3">
+              Awaiting response from <strong>Hospital Administrator</strong>. Once the hospital submits clarification or uploads requested documents, ownership automatically returns to the Insurance Reviewer.
+            </div>
+          )}
+        </div>
       )}
 
       {/* 11-Stage Lifecycle Map */}
